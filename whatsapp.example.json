@@ -1,0 +1,6 @@
+{
+  "api_key": "YOUR_SENT_API_KEY",
+  "template_id": "YOUR_TEMPLATE_ID",
+  "to": "+91XXXXXXXXXX",
+  "note": "Template text must be: {{count}} pending assessments. Next: {{next}}"
+}

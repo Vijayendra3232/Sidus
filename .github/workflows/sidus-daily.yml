@@ -1,0 +1,24 @@
+name: SIDUS daily report
+
+on:
+  schedule:
+    - cron: "30 2 * * *"    # 8:00 am India time
+    - cron: "30 7 * * *"    # 1:00 pm India time
+    - cron: "30 12 * * *"   # 6:00 pm India time
+  workflow_dispatch:
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Send the report to Telegram
+        env:
+          SIDUS_EMAIL: ${{ secrets.SIDUS_EMAIL }}
+          SIDUS_PASSWORD: ${{ secrets.SIDUS_PASSWORD }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python sidus-daily/sidus_cloud.py

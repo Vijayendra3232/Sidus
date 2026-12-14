@@ -1,0 +1,5 @@
+# Login details and reports stay on this computer only.
+credentials.json
+whatsapp.json
+telegram.json
+reports/
