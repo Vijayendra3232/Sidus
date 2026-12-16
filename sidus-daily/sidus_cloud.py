@@ -15,7 +15,7 @@ import json
 import os
 import sys
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 API = "https://server.sidus.net/api"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -75,49 +75,54 @@ def due_date(value):
 
 
 def build_report(items):
-    today = datetime.now(IST).date()
-    lines = ["SIDUS pending assessments", ""]
-    lines.append("Time: " + datetime.now(IST).strftime("%a, %d %b %Y, %I:%M %p"))
-    lines.append("Pending: " + str(len(items)))
+    now = datetime.now(IST)
+    today = now.date()
 
-    if not items:
-        lines += ["", "Nothing is pending."]
+    def due_of(item):
+        return due_date(item.get("dueDate"))
+
+    def subject_of(item):
+        return (item.get("subject") or {}).get("code", "?")
+
+    def line(item):
+        method = str(item.get("method") or "").replace("_", " ").lower()
+        text = "- %s %s [%s]" % (subject_of(item), item.get("title"), method)
+        due = due_of(item)
+        if due is not None and due < today:
+            text += " (OVERDUE)"
+        return text
+
+    lines = [
+        "🚨 Important submissions",
+        "",
+        "Time: " + now.strftime("%a, %d %b %Y, %I:%M %p"),
+        "Pending: %d" % len(items),
+    ]
+
+    # Today's list also shows anything that is already late.
+    today_items = [i for i in items if due_of(i) is not None and due_of(i) <= today]
+    today_items.sort(key=lambda i: (subject_of(i), str(i.get("title"))))
+
+    later = [i for i in items if due_of(i) is None or due_of(i) > today]
+    later.sort(key=lambda i: (due_of(i) or date.max, subject_of(i), str(i.get("title"))))
+
+    lines += ["", "🚨 Today submission (%d)" % len(today_items)]
+    if today_items:
+        lines += [line(i) for i in today_items]
     else:
-        lines += ["", "By subject:"]
+        lines.append("- Nothing due today")
+
+    lines += ["", "📅 Tomorrow and later days (%d)" % len(later)]
+    if not later:
+        lines.append("- Nothing else pending")
+    else:
         groups = {}
-        for item in items:
-            code = (item.get("subject") or {}).get("code", "?")
-            groups.setdefault(code, []).append(item)
-
-        def first_due(group):
-            dates = [due_date(i.get("dueDate")) for i in group]
-            dates = [d for d in dates if d]
-            return min(dates) if dates else today.replace(year=2999)
-
-        for code in sorted(groups, key=lambda c: first_due(groups[c])):
-            group = groups[code]
-            name = (group[0].get("subject") or {}).get("name", "")
-            lines += ["", "%s - %s (%d)" % (code, name, len(group))]
-            group.sort(key=lambda i: (due_date(i.get("dueDate")) or today.replace(year=2999)))
-            for item in group:
-                due = due_date(item.get("dueDate"))
-                if due is None:
-                    due_text = "no due date"
-                elif due == today:
-                    due_text = "due TODAY"
-                elif due == today + timedelta(days=1):
-                    due_text = "due TOMORROW"
-                else:
-                    due_text = "due " + due.strftime("%d %b")
-                method = str(item.get("method") or "").replace("_", " ").lower()
-                lines.append("  - %s [%s] - %s" % (item.get("title"), method, due_text))
-
-        due_today = [i for i in items if due_date(i.get("dueDate")) == today]
-        if due_today:
-            lines += ["", "Due today: " + str(len(due_today))]
-            for item in due_today:
-                code = (item.get("subject") or {}).get("code", "?")
-                lines.append("  - %s %s" % (code, item.get("title")))
+        for item in later:
+            groups.setdefault(due_of(item), []).append(item)
+        for due in sorted(groups, key=lambda d: (d is None, d or date.max)):
+            label = "No due date" if due is None else due.strftime("%a, %d %b")
+            lines += ["", "%s (%d)" % (label, len(groups[due]))]
+            lines += [line(i) for i in groups[due]]
 
     lines += ["", "Source: sidus.net, Assessments module."]
     return "\n".join(lines)
@@ -137,6 +142,11 @@ def send_telegram(token, chat_id, text):
 
 
 def main():
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
     email = setting("SIDUS_EMAIL", "credentials.json", "email")
     password = setting("SIDUS_PASSWORD", "credentials.json", "password")
     token = setting("TELEGRAM_BOT_TOKEN", "telegram.json", "bot_token")

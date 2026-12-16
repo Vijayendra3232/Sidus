@@ -2,9 +2,7 @@ name: SIDUS daily report
 
 on:
   schedule:
-    - cron: "30 2 * * *"    # 8:00 am India time
-    - cron: "30 7 * * *"    # 1:00 pm India time
-    - cron: "30 12 * * *"   # 6:00 pm India time
+    - cron: "30 15 * * *"   # 9:00 pm India time
   workflow_dispatch:
 
 jobs:
