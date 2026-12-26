@@ -1,13 +1,24 @@
 name: SIDUS daily report
 
 on:
+  # GitHub can start a scheduled run many hours late, so the job starts from
+  # 10:00 UTC (3:30 pm India time). It waits and sends at 9:00 pm India time.
   schedule:
-    - cron: "30 15 * * *"   # 9:00 pm India time
+    - cron: "0 10-15 * * *"
+    - cron: "30 15 * * *"
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sidus-daily
+  cancel-in-progress: false
 
 jobs:
   report:
     runs-on: ubuntu-latest
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,4 +30,15 @@ jobs:
           SIDUS_PASSWORD: ${{ secrets.SIDUS_PASSWORD }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FORCE_SEND: ${{ github.event_name == 'workflow_dispatch' }}
         run: python sidus-daily/sidus_cloud.py
+      - name: Remember the send date
+        run: |
+          if [ -n "$(git status --porcelain -- sidus-daily/last-sent.txt)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add sidus-daily/last-sent.txt
+            git commit -m "Mark today's report as sent"
+            git pull --rebase
+            git push
+          fi

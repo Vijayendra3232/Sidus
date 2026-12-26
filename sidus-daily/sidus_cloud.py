@@ -14,12 +14,19 @@ import http.cookiejar
 import json
 import os
 import sys
+import time
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 
 API = "https://server.sidus.net/api"
 HERE = os.path.dirname(os.path.abspath(__file__))
 IST = timezone(timedelta(hours=5, minutes=30))
+
+# The report goes out at 9:00 pm India time. GitHub can start a scheduled run
+# hours late, so the job starts early, waits for 9:00 pm, and sends once.
+TARGET_HOUR = 21
+MAX_WAIT_SECONDS = 5 * 3600 + 45 * 60
+STATE_NAME = "last-sent.txt"
 
 
 def setting(env_name, file_name, key):
@@ -31,6 +38,35 @@ def setting(env_name, file_name, key):
         with open(path, encoding="utf-8-sig") as handle:
             return (json.load(handle) or {}).get(key, "")
     return ""
+
+
+def read_last_sent():
+    path = os.path.join(HERE, STATE_NAME)
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    return ""
+
+
+def write_last_sent(day):
+    path = os.path.join(HERE, STATE_NAME)
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(day + "\n")
+
+
+def decide(now, last_sent, force=False):
+    """What this run must do: skip, wait (with seconds), or send."""
+    target = now.replace(hour=TARGET_HOUR, minute=0, second=0, microsecond=0)
+    if force:
+        return ("send", 0)
+    if last_sent == now.date().isoformat():
+        return ("skip", 0)
+    if now < target:
+        wait = (target - now).total_seconds()
+        if wait > MAX_WAIT_SECONDS:
+            return ("skip", 0)
+        return ("wait", wait)
+    return ("send", 0)
 
 
 def opener():
@@ -159,6 +195,16 @@ def main():
         print("Missing settings: " + ", ".join(missing))
         return 1
 
+    action, wait = decide(datetime.now(IST), read_last_sent(),
+                          os.environ.get("FORCE_SEND", "").strip().lower() in ("1", "true", "yes"))
+    if action == "skip":
+        print("Nothing to do now: already sent today, or too early to wait for 9:00 pm IST.")
+        return 0
+    if action == "wait":
+        print("Waiting %.1f minutes for 9:00 pm IST..." % (wait / 60))
+        sys.stdout.flush()
+        time.sleep(wait)
+
     web = opener()
     try:
         post_json(web, API + "/auth/login", {"email": email, "password": password})
@@ -178,6 +224,7 @@ def main():
 
     try:
         send_telegram(token, chat_id, report)
+        write_last_sent(datetime.now(IST).date().isoformat())
         print("\nTelegram message sent.")
     except Exception as error:
         print("\nTelegram send failed: %s" % error)
