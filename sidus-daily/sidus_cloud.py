@@ -22,9 +22,11 @@ API = "https://server.sidus.net/api"
 HERE = os.path.dirname(os.path.abspath(__file__))
 IST = timezone(timedelta(hours=5, minutes=30))
 
-# The report goes out at 9:00 pm India time. GitHub can start a scheduled run
-# hours late, so the job starts early, waits for 9:00 pm, and sends once.
-TARGET_HOUR = 21
+# The report goes out at 8:00 pm, 9:00 pm and 10:00 pm India time, and only on
+# days that have a submission due today (or already late). GitHub can start a
+# scheduled run hours late, so the job starts early, waits for the next
+# reminder time, and sends each reminder once.
+REMINDER_HOURS = (20, 21, 22)
 MAX_WAIT_SECONDS = 5 * 3600 + 45 * 60
 STATE_NAME = "last-sent.txt"
 
@@ -54,19 +56,27 @@ def write_last_sent(day):
         handle.write(day + "\n")
 
 
-def decide(now, last_sent, force=False):
-    """What this run must do: skip, wait (with seconds), or send."""
-    target = now.replace(hour=TARGET_HOUR, minute=0, second=0, microsecond=0)
+def slot_key(stamp):
+    return stamp.strftime("%Y-%m-%d %H:%M")
+
+
+def decide(now, last_slot, force=False):
+    """What this run must do: skip, wait (with seconds), or send.
+
+    Also returns the reminder time this run belongs to."""
     if force:
-        return ("send", 0)
-    if last_sent == now.date().isoformat():
-        return ("skip", 0)
-    if now < target:
-        wait = (target - now).total_seconds()
-        if wait > MAX_WAIT_SECONDS:
-            return ("skip", 0)
-        return ("wait", wait)
-    return ("send", 0)
+        return ("send", 0, now)
+    slots = [now.replace(hour=h, minute=0, second=0, microsecond=0) for h in REMINDER_HOURS]
+    passed = [s for s in slots if s <= now]
+    if passed:
+        current = passed[-1]
+        if last_slot == slot_key(current):
+            return ("skip", 0, current)
+        return ("send", 0, current)
+    wait = (slots[0] - now).total_seconds()
+    if wait > MAX_WAIT_SECONDS:
+        return ("skip", 0, slots[0])
+    return ("wait", wait, slots[0])
 
 
 def opener():
@@ -110,6 +120,16 @@ def due_date(value):
     return stamp.astimezone(IST).date()
 
 
+def split_items(items, today=None):
+    """Return (items due today or late, items due later or with no date)."""
+    if today is None:
+        today = datetime.now(IST).date()
+    today_items = [i for i in items if due_date(i.get("dueDate")) is not None
+                   and due_date(i.get("dueDate")) <= today]
+    later = [i for i in items if i not in today_items]
+    return today_items, later
+
+
 def build_report(items):
     now = datetime.now(IST)
     today = now.date()
@@ -136,10 +156,9 @@ def build_report(items):
     ]
 
     # Today's list also shows anything that is already late.
-    today_items = [i for i in items if due_of(i) is not None and due_of(i) <= today]
+    today_items, later = split_items(items, today)
     today_items.sort(key=lambda i: (subject_of(i), str(i.get("title"))))
 
-    later = [i for i in items if due_of(i) is None or due_of(i) > today]
     later.sort(key=lambda i: (due_of(i) or date.max, subject_of(i), str(i.get("title"))))
 
     lines += ["", "🚨 Today submission (%d)" % len(today_items)]
@@ -195,13 +214,13 @@ def main():
         print("Missing settings: " + ", ".join(missing))
         return 1
 
-    action, wait = decide(datetime.now(IST), read_last_sent(),
-                          os.environ.get("FORCE_SEND", "").strip().lower() in ("1", "true", "yes"))
+    force = os.environ.get("FORCE_SEND", "").strip().lower() in ("1", "true", "yes")
+    action, wait, slot = decide(datetime.now(IST), read_last_sent(), force)
     if action == "skip":
-        print("Nothing to do now: already sent today, or too early to wait for 9:00 pm IST.")
+        print("Nothing to do now: this reminder is already sent, or it is too early to wait.")
         return 0
     if action == "wait":
-        print("Waiting %.1f minutes for 9:00 pm IST..." % (wait / 60))
+        print("Waiting %.1f minutes for %s IST..." % (wait / 60, slot.strftime("%I:%M %p")))
         sys.stdout.flush()
         time.sleep(wait)
 
@@ -219,12 +238,16 @@ def main():
         return 1
 
     items = [i for i in data if i.get("computedStatus") == "ACTIVE"]
+    today_items, _ = split_items(items)
+    if not today_items and not force:
+        print("No submission due today. No message sent.")
+        return 0
     report = build_report(items)
     print(report)
 
     try:
         send_telegram(token, chat_id, report)
-        write_last_sent(datetime.now(IST).date().isoformat())
+        write_last_sent(slot_key(slot))
         print("\nTelegram message sent.")
     except Exception as error:
         print("\nTelegram send failed: %s" % error)
